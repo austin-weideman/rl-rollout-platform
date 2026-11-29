@@ -1,0 +1,4 @@
+**
+!src/helpdesk_world/**
+!src/helpdesk_grader/**
+**/__pycache__

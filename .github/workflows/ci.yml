@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: rollouts
+          POSTGRES_PASSWORD: rollouts
+          POSTGRES_DB: rollouts
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U rollouts"
+          --health-interval 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run ruff check
+      - run: uv run pytest
+      - run: uv run rl-rollout-platform build-images
+      - run: uv run rl-rollout-platform validate --backend docker --seeds 1 2

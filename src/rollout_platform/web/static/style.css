@@ -1,0 +1,84 @@
+:root {
+  --bg: #f6f7f9; --panel: #fff; --line: #e3e6eb; --text: #1b1f27; --muted: #6b7280; --soft: #f1f4f9;
+  --passed: #1a9c5b; --failed: #d6453d; --error: #c98a00; --running: #2f6fed; --queued: #b6bcc7; --cancelled: #6b7280;
+  --accent: #2f6fed;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+a { color: inherit; text-decoration: none; }
+header { display: flex; gap: 16px; align-items: center; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); font-weight: 600; }
+header nav { font-weight: 400; color: var(--muted); }
+header nav a:hover { color: var(--text); }
+main { padding: 24px; max-width: 1500px; margin: 0 auto; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+.page-title { display: flex; align-items: start; gap: 16px; margin-bottom: 16px; }
+.page-title h1 { font-size: 24px; margin: 0 0 2px; }
+.page-title p { margin: 0; color: var(--muted); }
+.page-title .actions { margin-left: auto; display: flex; gap: 8px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+.columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
+.muted { color: var(--muted); }
+.mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+.empty { color: var(--muted); padding: 8px 0; }
+
+form.job { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; align-items: end; }
+form.job label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+form.job .tasks { grid-column: 1 / -1; display: flex; gap: 24px; flex-wrap: wrap; }
+form.job fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 0; }
+form.job legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+form.job fieldset label { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
+form.job .footer { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; }
+input, select, button { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+input[type=checkbox] { padding: 0; }
+button, a.button { background: var(--accent); color: #fff; border: 1px solid var(--accent); border-radius: 6px; cursor: pointer; font-weight: 600; padding: 7px 12px; }
+button:disabled { opacity: .5; cursor: default; }
+button.secondary, a.button.secondary { background: #fff; color: var(--text); border-color: var(--line); }
+button.danger { background: var(--failed); border-color: var(--failed); }
+.form-error { color: var(--failed); }
+
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+tr.link:hover { background: var(--soft); cursor: pointer; }
+tr.selected { background: #e4ecfd; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--queued); min-width: 140px; }
+.bar span { display: block; }
+.passed { background: var(--passed); } .failed { background: var(--failed); } .error { background: var(--error); }
+.cancelled { background: var(--cancelled); } .running { background: var(--running); } .queued { background: var(--queued); }
+
+.stats { display: flex; gap: 28px; flex-wrap: wrap; }
+.stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 12px; color: var(--muted); }
+.counts { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin-bottom: 14px; }
+.counts .num { text-align: right; font-variant-numeric: tabular-nums; }
+h3 { font-size: 12px; color: var(--muted); font-weight: 500; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .04em; }
+
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; color: #fff; font-size: 12px; font-weight: 600; }
+.flag { display: inline-block; padding: 1px 6px; border-radius: 4px; background: #fdf1d8; color: #8a5a00; font-size: 11px; }
+
+.tabs { display: flex; gap: 4px; margin-bottom: 10px; flex-wrap: wrap; }
+.tabs button { background: #fff; color: var(--muted); border-color: var(--line); font-weight: 500; padding: 4px 10px; }
+.tabs button.on { background: #e4ecfd; color: var(--text); border-color: #c9d8fb; }
+.pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 10px; }
+
+pre { margin: 0; padding: 10px; background: #f3f5f8; border-radius: 6px; white-space: pre-wrap; word-break: break-word; font: 12px/1.5 ui-monospace, Menlo, monospace; max-height: 320px; overflow: auto; }
+.instruction { white-space: pre-wrap; }
+
+.criteria { list-style: none; padding: 0; margin: 0; }
+.criteria li { padding: 6px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; }
+.criteria li:last-child { border-bottom: 0; }
+.criteria .mark.ok { color: var(--passed); } .criteria .mark.bad { color: var(--failed); }
+.criteria .detail { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+
+.trajectory .turn { border-top: 1px solid var(--line); padding: 12px 0; }
+.trajectory .turn:first-child { border-top: 0; }
+.trajectory .who { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.trajectory .message { white-space: pre-wrap; margin-bottom: 8px; }
+.call { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; overflow: hidden; }
+.call summary { padding: 6px 10px; cursor: pointer; display: flex; gap: 8px; align-items: center; background: var(--soft); }
+.call summary .args { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call.bad summary { background: #fcecea; }
+.call pre { border-radius: 0; }

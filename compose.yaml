@@ -1,0 +1,18 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: rollouts
+      POSTGRES_PASSWORD: rollouts
+      POSTGRES_DB: rollouts
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rollouts"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  postgres-data:

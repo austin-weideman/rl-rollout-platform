@@ -1,0 +1,7 @@
+APP_NAME = "rl-rollout-platform"
+SECRET_NAME = "rl-rollout-platform"
+WORLD_IMAGE = "rl-rollout-platform-world"
+GRADER_IMAGE = "rl-rollout-platform-grader"
+ARTIFACTS_VOLUME = "rl-rollout-platform-artifacts"
+ARTIFACTS_MOUNT = "/artifacts"
+SUPERVISOR_FUNCTION = "supervise_rollout"
