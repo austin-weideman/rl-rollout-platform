@@ -14,14 +14,9 @@ from typing import Any
 from helpdesk_grader.projection import project_file
 from helpdesk_world.app import Helpdesk, ToolError
 from helpdesk_world.tools import call_tool
+from rollout_platform.environments import ScriptedActionFailed, TaskSpec, ToolCaller
 
 from .world import WorldBuilder, build_base_world
-
-ToolCaller = Callable[[str, dict], dict]
-
-
-class ScriptedActionFailed(Exception):
-    pass
 
 
 def all_tickets(call: ToolCaller, **filters) -> list[dict]:
@@ -33,17 +28,6 @@ def all_tickets(call: ToolCaller, **filters) -> list[dict]:
         offset += 50
         if offset >= page["total"]:
             return tickets
-
-
-@dataclass(frozen=True)
-class TaskSpec:
-    family: str
-    level: str
-    seed: int
-
-    @property
-    def task_id(self) -> str:
-        return f"{self.family}-{self.level}-s{self.seed}"
 
 
 @dataclass(frozen=True)

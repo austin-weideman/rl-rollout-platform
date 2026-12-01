@@ -11,7 +11,7 @@ import modal
 from .. import store
 from ..backends import Backend
 from ..logs import log
-from .names import APP_NAME, SUPERVISOR_FUNCTION
+from .names import APP_NAME, SUPERVISOR_FUNCTION, TRAINER_FUNCTION
 
 SPAWN_CONCURRENCY = 50
 
@@ -47,3 +47,14 @@ async def sweep() -> None:
     if stranded:
         await dispatch(stranded)
     log("sweep_finished", candidates=len(candidates), redispatched=len(stranded))
+    from ..trainer import runs_needing_trainer
+
+    for run_id in await asyncio.to_thread(runs_needing_trainer, Backend.MODAL):
+        await start_trainer(run_id)
+        log("trainer_restarted", run_id=run_id)
+
+
+async def start_trainer(run_id: str) -> str:
+    """Starts a cloud trainer for the run. A duplicate is harmless: the run's lease admits one trainer."""
+    call = await modal.Function.from_name(APP_NAME, TRAINER_FUNCTION).spawn.aio(run_id)
+    return call.object_id

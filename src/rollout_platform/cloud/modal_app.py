@@ -9,13 +9,20 @@ from pathlib import Path
 
 import modal
 
-from ..limits import CLOUD_ROLLOUTS_PER_CONTAINER, MAX_CONCURRENT_CLOUD_ROLLOUTS, SUPERVISOR_TIMEOUT_S
-from .names import APP_NAME, ARTIFACTS_MOUNT, ARTIFACTS_VOLUME, SECRET_NAME, SUPERVISOR_FUNCTION
+from ..limits import (
+    CLOUD_ROLLOUTS_PER_CONTAINER,
+    MAX_CONCURRENT_CLOUD_ROLLOUTS,
+    SUPERVISOR_TIMEOUT_S,
+    TRAINER_RETRY_DELAY_S,
+    TRAINER_TIMEOUT_S,
+)
+from .names import APP_NAME, ARTIFACTS_MOUNT, ARTIFACTS_VOLUME, SECRET_NAME, SUPERVISOR_FUNCTION, TRAINER_FUNCTION
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PACKAGES = ["helpdesk_world", "helpdesk_grader", "helpdesk_tasks", "rollout_platform"]
+EXTRAS = ["train", "baselines"]
+PACKAGES = ["helpdesk_world", "helpdesk_grader", "helpdesk_tasks", "lab_world", "lab_grader", "lab_tasks", "rollout_platform"]
 
-control_image = modal.Image.debian_slim(python_version="3.13").uv_sync(str(REPO_ROOT)).env({"ROLLOUT_PLATFORM_DEPLOYMENT": "modal"})
+control_image = modal.Image.debian_slim(python_version="3.13").uv_sync(str(REPO_ROOT), extras=EXTRAS).env({"ROLLOUT_PLATFORM_DEPLOYMENT": "modal"})
 for package in PACKAGES:
     control_image = control_image.add_local_dir(REPO_ROOT / "src" / package, f"/root/{package}", ignore=["**/__pycache__"])
 
@@ -50,6 +57,26 @@ async def supervise_rollout(rollout_id: str) -> None:
     claim = await asyncio.to_thread(store.claim, owner, rollout_id=rollout_id)
     if claim is not None:
         await supervise(claim, owner, _artifacts())
+
+
+@app.function(
+    name=TRAINER_FUNCTION,
+    image=control_image,
+    secrets=[secret],
+    volumes={ARTIFACTS_MOUNT: artifacts_volume},
+    timeout=TRAINER_TIMEOUT_S,
+    retries=modal.Retries(max_retries=3, initial_delay=float(TRAINER_RETRY_DELAY_S), backoff_coefficient=1.0),
+)
+async def train_run(run_id: str) -> None:
+    """Trains the run from its last finished iteration. Returns at once if another trainer already holds the run."""
+    from rollout_platform import store, trainer
+    from rollout_platform.limits import MAX_CONCURRENT_CLOUD_ROLLOUTS
+
+    await asyncio.to_thread(store.migrate)
+    try:
+        await trainer.train(run_id, MAX_CONCURRENT_CLOUD_ROLLOUTS)
+    except trainer.RunIsBusy:
+        return
 
 
 @app.function(image=control_image, secrets=[secret], schedule=modal.Period(minutes=2), timeout=600)

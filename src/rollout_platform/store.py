@@ -7,7 +7,7 @@ by a supervisor that shut down cleanly is "released" and does not count toward t
 
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -17,10 +17,9 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from helpdesk_tasks.task import TaskSpec
-
 from .agents import AgentResult
 from .backends import Backend
+from .environments import TaskSpec
 from .limits import LEASE_TTL_S, MAX_EXECUTIONS_PER_ROLLOUT
 from .outcome import Graded, InfraFailure
 
@@ -118,6 +117,53 @@ MIGRATIONS = [
     );
     CREATE UNIQUE INDEX one_open_execution_per_rollout ON rollout_executions (rollout_id) WHERE finished_at IS NULL;
     """,
+    """
+    ALTER TABLE job_tasks ADD COLUMN environment TEXT NOT NULL DEFAULT 'helpdesk';
+    ALTER TABLE job_tasks ALTER COLUMN environment DROP DEFAULT;
+    ALTER TABLE rollouts ADD CONSTRAINT reward_in_unit_range CHECK (reward BETWEEN 0 AND 1);
+    """,
+    """
+    ALTER TABLE rollouts DROP CONSTRAINT rollouts_agent_stop_check;
+    ALTER TABLE rollouts ADD CONSTRAINT rollouts_agent_stop_check
+        CHECK (agent_stop IN ('finished', 'max_turns', 'time_limit', 'context_limit'));
+    """,
+    """
+    CREATE TABLE training_runs (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        environment TEXT NOT NULL,
+        sampler TEXT NOT NULL,
+        config JSONB NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running', 'finished')),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        finished_at TIMESTAMPTZ,
+        CHECK ((status = 'finished') = (finished_at IS NOT NULL))
+    );
+    CREATE TABLE training_iterations (
+        run_id TEXT NOT NULL REFERENCES training_runs (id) ON DELETE CASCADE,
+        number INTEGER NOT NULL CHECK (number > 0),
+        job_id TEXT NOT NULL UNIQUE REFERENCES jobs (id),
+        checkpoint TEXT,
+        state TEXT,
+        metrics JSONB,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        finished_at TIMESTAMPTZ,
+        PRIMARY KEY (run_id, number),
+        CHECK ((finished_at IS NULL) = (checkpoint IS NULL)),
+        CHECK ((finished_at IS NULL) = (state IS NULL)),
+        CHECK ((finished_at IS NULL) = (metrics IS NULL))
+    );
+    CREATE TABLE training_evaluations (
+        run_id TEXT NOT NULL REFERENCES training_runs (id) ON DELETE CASCADE,
+        after_iteration INTEGER NOT NULL CHECK (after_iteration >= 0),
+        job_id TEXT NOT NULL UNIQUE REFERENCES jobs (id),
+        PRIMARY KEY (run_id, after_iteration)
+    );
+    """,
+    """
+    ALTER TABLE training_runs ADD COLUMN lease_owner TEXT, ADD COLUMN lease_expires_at TIMESTAMPTZ,
+        ADD CONSTRAINT lease_fields_together CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL));
+    """,
 ]
 
 _pool: ConnectionPool | None = None
@@ -164,8 +210,9 @@ class NewTask:
     instruction: str
 
 
-def create_job(name: str, backend: Backend, model: str, attempts_per_task: int, max_turns: int,
-               tasks: list[NewTask]) -> tuple[str, list[str]]:
+def create_job(name: str, backend: Backend, model: str, attempts_per_task: int, max_turns: int, tasks: list[NewTask],
+               in_same_transaction: Callable[[Connection, str], None] = lambda connection, job_id: None) -> tuple[str, list[str]]:
+    """`in_same_transaction` runs with the new job's id before the commit, so a row that refers to the job is never orphaned."""
     job_id = uuid.uuid4().hex[:10]
     rollout_rows = [(uuid.uuid4().hex[:12], job_id, t.spec.task_id, attempt)
                     for t in tasks for attempt in range(1, attempts_per_task + 1)]
@@ -174,10 +221,11 @@ def create_job(name: str, backend: Backend, model: str, attempts_per_task: int, 
                   (job_id, name, backend.value, model, attempts_per_task, max_turns))
         with c.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO job_tasks (job_id, task_id, position, family, level, seed, instruction) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                [(job_id, t.spec.task_id, n, t.spec.family, t.spec.level, t.spec.seed, t.instruction) for n, t in enumerate(tasks)])
+                "INSERT INTO job_tasks (job_id, task_id, position, environment, family, level, seed, instruction) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                [(job_id, t.spec.task_id, n, t.spec.environment, t.spec.family, t.spec.level, t.spec.seed, t.instruction) for n, t in enumerate(tasks)])
             cursor.executemany("INSERT INTO rollouts (id, job_id, task_id, attempt, status) VALUES (%s, %s, %s, %s, 'queued')",
                                rollout_rows)
+        in_same_transaction(c, job_id)
     return job_id, [r[0] for r in rollout_rows]
 
 
@@ -203,6 +251,9 @@ def claim(owner: str, *, rollout_id: str | None = None, job_id: str | None = Non
 
     A rollout is claimable when it is queued, when its lease expired, or when this owner already holds it. A
     rollout that has used up its executions is marked as an error instead.
+
+    A claim for any rollout skips rows another transaction has locked. A claim for one named rollout waits for the
+    lock instead, because skipping would strand it: nobody else is coming for that rollout.
     """
     filters = [CLAIMABLE]
     params: dict = {"owner": owner, "ttl": LEASE_TTL_S}
@@ -218,11 +269,11 @@ def claim(owner: str, *, rollout_id: str | None = None, job_id: str | None = Non
     while True:
         with connect() as c, c.transaction():
             row = c.execute(
-                f"""SELECT r.id, r.job_id, t.family, t.level, t.seed, j.backend, j.model, j.max_turns
+                f"""SELECT r.id, r.job_id, t.environment, t.family, t.level, t.seed, j.backend, j.model, j.max_turns
                     FROM rollouts r JOIN jobs j ON j.id = r.job_id
                     JOIN job_tasks t ON t.job_id = r.job_id AND t.task_id = r.task_id
                     WHERE {' AND '.join(filters)}
-                    ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED""",
+                    ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r {'' if rollout_id is not None else 'SKIP LOCKED'}""",
                 params).fetchone()
             if row is None:
                 return None
@@ -241,7 +292,7 @@ def claim(owner: str, *, rollout_id: str | None = None, job_id: str | None = Non
                          WHERE id = %(id)s""", {**params, "id": row["id"]})
             number = counts["started"] + 1
             c.execute("INSERT INTO rollout_executions (rollout_id, number, owner) VALUES (%s, %s, %s)", (row["id"], number, owner))
-            return Claim(row["id"], row["job_id"], TaskSpec(row["family"], row["level"], row["seed"]), Backend(row["backend"]),
+            return Claim(row["id"], row["job_id"], TaskSpec(row["environment"], row["family"], row["level"], row["seed"]), Backend(row["backend"]),
                          row["model"], row["max_turns"], number)
 
 
@@ -355,9 +406,14 @@ def rollouts_needing_dispatch(backend: Backend, limit: int = 1000) -> list[dict]
         """SELECT r.id, r.status, r.supervisor_call_id FROM rollouts r JOIN jobs j ON j.id = r.job_id
            WHERE j.backend = %s AND (
                (r.status = 'queued' AND r.dispatched_at IS NULL AND r.created_at < now() - interval '1 minute')
-               OR (r.status = 'queued' AND r.dispatched_at < now() - interval '10 minutes')
+               OR (r.status = 'queued' AND r.dispatched_at < now() - interval '3 minutes')
                OR (r.status = 'running' AND r.lease_expires_at < now() - interval '5 minutes'))
            ORDER BY r.created_at LIMIT %s""", backend.value, limit)
+
+
+def undispatched_rollouts(job_id: str) -> list[str]:
+    return [row["id"] for row in rows("SELECT id FROM rollouts WHERE job_id = %s AND status = 'queued' AND dispatched_at IS NULL ORDER BY id",
+                                      job_id)]
 
 
 def job_is_finished(job_id: str) -> bool:

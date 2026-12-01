@@ -1,6 +1,6 @@
-"""Sandboxes that run the helpdesk tool server for one rollout execution.
+"""Sandboxes that run an environment's tool server for one rollout execution.
 
-DockerSandbox and ModalSandbox are real boundaries: no network and only the helpdesk_world package in the image.
+DockerSandbox and ModalSandbox are real boundaries: no network and only the environment's world package in the image.
 LocalSandbox runs the same server as a plain subprocess for fast development.
 """
 
@@ -14,13 +14,17 @@ from pathlib import Path
 
 import modal
 
-from .cloud.names import APP_NAME, WORLD_IMAGE
+from .cloud.names import APP_NAME
+from .environments import Environment, ImageRole
 from .limits import TOOL_CALL_TIMEOUT_S
 
-SANDBOX_IMAGE = "rl-rollout-platform-world:latest"
-DATABASE_PATH_IN_SANDBOX = "/data/app.db"
-SERVER_COMMAND = ("python", "-m", "helpdesk_world.server", "--database", DATABASE_PATH_IN_SANDBOX)
+STATE_PATH_IN_SANDBOX = "/data/state"
+LOCAL_STATE_FILE = "state"
 STREAM_LIMIT_BYTES = 16 * 1024 * 1024
+
+
+def _server_command(environment: Environment) -> tuple[str, ...]:
+    return ("python", "-m", environment.world_module, "--state", STATE_PATH_IN_SANDBOX)
 
 
 class SandboxFault(Exception):
@@ -28,7 +32,7 @@ class SandboxFault(Exception):
 
 
 class Session(ABC):
-    """A running tool server holding one rollout's helpdesk state."""
+    """A running tool server holding one rollout's world state."""
 
     def __init__(self):
         self.next_sequence_number = 1
@@ -66,7 +70,7 @@ class Session(ABC):
 
     @abstractmethod
     async def export(self) -> bytes:
-        """Stops the server and returns the final database file."""
+        """Stops the server and returns the final state file."""
 
     @abstractmethod
     async def destroy(self) -> None: ...
@@ -74,7 +78,7 @@ class Session(ABC):
 
 class SandboxBackend(ABC):
     @abstractmethod
-    async def start(self, starting_database: bytes) -> Session: ...
+    async def start(self, environment: Environment, starting_state: bytes) -> Session: ...
 
 
 async def _run(*command: str, stdin: bytes | None = None) -> bytes:
@@ -127,7 +131,7 @@ class LocalSession(ProcessSession):
 
     async def export(self) -> bytes:
         await self.stop_server()
-        return (Path(self.workdir.name) / "app.db").read_bytes()
+        return (Path(self.workdir.name) / LOCAL_STATE_FILE).read_bytes()
 
     async def destroy(self) -> None:
         await self.kill_server()
@@ -135,11 +139,11 @@ class LocalSession(ProcessSession):
 
 
 class LocalSandbox(SandboxBackend):
-    async def start(self, starting_database: bytes) -> Session:
-        workdir = tempfile.TemporaryDirectory(prefix="helpdesk-sandbox-")
-        database_path = Path(workdir.name) / "app.db"
-        database_path.write_bytes(starting_database)
-        process = await _start_server(sys.executable, "-m", "helpdesk_world.server", "--database", str(database_path))
+    async def start(self, environment: Environment, starting_state: bytes) -> Session:
+        workdir = tempfile.TemporaryDirectory(prefix=f"{environment.name}-sandbox-")
+        state_path = Path(workdir.name) / LOCAL_STATE_FILE
+        state_path.write_bytes(starting_state)
+        process = await _start_server(sys.executable, "-m", environment.world_module, "--state", str(state_path))
         return LocalSession(process, workdir)
 
 
@@ -150,7 +154,7 @@ class DockerSession(ProcessSession):
 
     async def export(self) -> bytes:
         await self.stop_server()
-        return await _run("docker", "exec", self.container, "cat", DATABASE_PATH_IN_SANDBOX)
+        return await _run("docker", "exec", self.container, "cat", STATE_PATH_IN_SANDBOX)
 
     async def destroy(self) -> None:
         await self.kill_server()
@@ -169,14 +173,14 @@ class DockerSandbox(SandboxBackend):
     def __init__(self, timeout_s: int):
         self.timeout_s = timeout_s
 
-    async def start(self, starting_database: bytes) -> Session:
-        container = f"helpdesk-sandbox-{uuid.uuid4().hex[:12]}"
+    async def start(self, environment: Environment, starting_state: bytes) -> Session:
+        container = f"{environment.name}-sandbox-{uuid.uuid4().hex[:12]}"
         try:
             await _run("docker", "run", "-d", "--rm", "--name", container, "--network", "none", "--memory", "256m",
                        "--cpus", "0.5", "--pids-limit", "64", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                       SANDBOX_IMAGE, "sleep", str(self.timeout_s))
-            await _run("docker", "exec", "-i", container, "sh", "-c", f"cat > {DATABASE_PATH_IN_SANDBOX}", stdin=starting_database)
-            process = await _start_server("docker", "exec", "-i", container, *SERVER_COMMAND)
+                       environment.docker_image(ImageRole.WORLD), "sleep", str(self.timeout_s))
+            await _run("docker", "exec", "-i", container, "sh", "-c", f"cat > {STATE_PATH_IN_SANDBOX}", stdin=starting_state)
+            process = await _start_server("docker", "exec", "-i", container, *_server_command(environment))
         except BaseException:
             await asyncio.shield(_remove_container(container))
             raise
@@ -203,7 +207,7 @@ class ModalSession(Session):
             await self.process.stdin.drain.aio()
             async with asyncio.timeout(30):
                 await self.process.wait.aio()
-            return await self.sandbox.filesystem.read_bytes.aio(DATABASE_PATH_IN_SANDBOX)
+            return await self.sandbox.filesystem.read_bytes.aio(STATE_PATH_IN_SANDBOX)
         except (TimeoutError, modal.exception.Error) as e:
             raise SandboxFault(f"export failed: {type(e).__name__}: {e}") from e
 
@@ -217,12 +221,12 @@ class ModalSandbox(SandboxBackend):
     def __init__(self, timeout_s: int):
         self.timeout_s = timeout_s
 
-    async def start(self, starting_database: bytes) -> Session:
+    async def start(self, environment: Environment, starting_state: bytes) -> Session:
         try:
             sandbox = await modal.Sandbox.create.aio(
                 "sleep", "infinity",
                 app=await modal.App.lookup.aio(APP_NAME, create_if_missing=True),
-                image=modal.Image.from_name(WORLD_IMAGE),
+                image=modal.Image.from_name(environment.modal_image(ImageRole.WORLD)),
                 block_network=True,
                 timeout=self.timeout_s,
                 cpu=0.25,
@@ -231,8 +235,8 @@ class ModalSandbox(SandboxBackend):
         except modal.exception.Error as e:
             raise SandboxFault(f"sandbox create failed: {type(e).__name__}: {e}") from e
         try:
-            await sandbox.filesystem.write_bytes.aio(starting_database, DATABASE_PATH_IN_SANDBOX)
-            process = await sandbox.exec.aio(*SERVER_COMMAND, bufsize=1)
+            await sandbox.filesystem.write_bytes.aio(starting_state, STATE_PATH_IN_SANDBOX)
+            process = await sandbox.exec.aio(*_server_command(environment), bufsize=1)
         except BaseException as e:
             await asyncio.shield(sandbox.terminate.aio())
             if isinstance(e, modal.exception.Error):

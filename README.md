@@ -1,6 +1,8 @@
 # rl-rollout-platform
 
-A reinforcement learning (RL) environment for tool-using agents, and the platform that runs and grades its rollouts at scale.
+Reinforcement learning (RL) environments for tool-using agents, and the platform that runs and grades their rollouts at scale.
+
+The platform runs two environments. The **helpdesk** is described first. The **lab**, an experiment-selection environment built on real chemistry datasets, has its own section: [The lab environment](#the-lab-environment).
 
 - **The environment** is a simulated customer support helpdesk: about 150 tickets, 50 customers, 16 staff, invoices, incidents, and a policy knowledge base. An agent works it through 18 typed tools. Tasks are generated from a seed at several difficulty levels, and each one has an answer key built by running a reference solution.
 - **The verifier** grades the final database state, not the path the agent took. It gives a reward of 1 only if every required change happened and nothing else changed. It runs in its own sandbox that the agent can never reach.
@@ -26,7 +28,7 @@ uv run rl-rollout-platform run --tasks all --attempts 4
 uv run rl-rollout-platform serve                      # web UI at http://localhost:8000
 ```
 
-Cloud (needs a Modal account, `modal setup`, and a hosted PostgreSQL such as Neon in `DATABASE_URL`):
+Cloud (needs a Modal account, `modal setup`, a hosted PostgreSQL such as Neon in `DATABASE_URL`, and `TINKER_API_KEY` for training):
 
 ```bash
 uv run rl-rollout-platform deploy
@@ -99,6 +101,108 @@ Locally the same supervisor code runs in a worker pool inside the CLI or the web
 | Reports shared by the CLI and the web service | `src/rollout_platform/reports.py` |
 | Every size and time limit | `src/rollout_platform/limits.py` |
 
+## Environments
+
+An environment is the unit the platform runs. `src/rollout_platform/environments.py` defines what one provides:
+
+- **Tasks**, built from a family, a level, and a seed.
+- **A tool server**, run as `python -m <world_module> --state <path>`. It speaks JSON lines over stdin and stdout, and its state file is exported when the agent stops.
+- **A grader**, run as `python -m <grader_module> --answer-key <path> --final-state <path>`. It prints one grade with a reward between 0 and 1, a score, and named criteria.
+- **Scripted cases**: fixed submissions and the exact grade each must get. `validate` runs them through the real sandbox and grader.
+- **Scripted policies** (optional): non-model policies, such as statistical baselines, that act through the same tools. Run one with `--model policy:<name>`.
+
+`src/rollout_platform/registry.py` is the only platform module that imports environment packages. Each environment has its own world image and grader image, built from `docker/world.Dockerfile` and `docker/grader.Dockerfile` with the package name as a build argument.
+
+| Environment | World | Grader | Tasks |
+|---|---|---|---|
+| `helpdesk` | `src/helpdesk_world/` | `src/helpdesk_grader/` | `src/helpdesk_tasks/` |
+| `lab` | `src/lab_world/` | `src/lab_grader/` | `src/lab_tasks/` |
+
+## The lab environment
+
+An agent runs a campaign of experiments to find the best recipe in a small budget. It has one tool, `run_experiment(params, predicted_value)`, and 20 experiments. Every result comes from a table of real measurements, so the agent is redoing experiments that were run in a physical lab.
+
+**Reward.** Every recipe has a true score from 0 (the worst recipe in the table) to 1 (the best). The reward is the area under the best-score-so-far curve across the whole budget (`src/lab_grader/grade.py`), so finding good recipes early is worth more than finding them late. The score is the best true score reached.
+
+**Datasets.** Each file in `src/lab_tasks/data/` is a complete grid: every combination of options was measured. A dataset that is not a complete grid fails to load. `scripts/vendor_datasets.py` writes these files from pinned upstream commits and records the source, license, and paper in each file.
+
+| Dataset | Role | Origin | Recipes |
+|---|---|---|---|
+| `direct_arylation` | test | lab | 1,728 |
+| `buchwald_b` | test | lab | 792 |
+| `reductive_amination` | train | lab | 768 |
+| `suzuki_doyle` | train | lab | 3,696 |
+| `chan_lam` | train | lab, with repeat measurements | 1,920 |
+| `dye_lasers`, `mmli_opv`, `perovskites` | train | simulation | 3,458 / 2,200 / 192 |
+| `synthetic` | train | generated from the seed | 60 to 3,000 |
+
+Test datasets are never used for training. Training tasks use a random slice of the table, chosen by the seed.
+
+**Levels.** Each level changes what the agent sees. Scoring always uses the true values.
+
+- `named`: real variable names, options, and a description of the chemistry.
+- `hidden`: variables become `x1`, `x2`, and options become `option_1`, `option_2`, in shuffled order. Nothing from the dataset reaches the agent.
+- `scrambled`: every result shown is another recipe's result. An agent that learns from results gets worse; one that recites memorized answers does not notice.
+
+**Noise.** When a recipe has several measurements, each experiment returns one of them, and the true value is their mean.
+
+**Baselines.** `policy:random` picks distinct recipes uniformly. `policy:bayesopt` fits a Gaussian process to one-hot encoded options and picks by expected improvement (`src/lab_tasks/baselines.py`; needs `uv sync --extra baselines`). Mean reward on hidden-name tasks, seed 1:
+
+| Task | Random (32 runs) | Random, exact expectation | Bayesian optimization (16 runs) |
+|---|---|---|---|
+| `direct_arylation-hidden-s1` | 0.63 | 0.621 | 0.75 |
+| `buchwald_b-hidden-s1` | 0.72 | 0.709 | 0.72 |
+| `synthetic-hidden-s1` | 0.81 | 0.802 | 0.85 |
+
+On `buchwald_b`, this Bayesian optimization baseline does no better than random in 20 experiments.
+
+**Models.** A model name of the form `tinker:<sampler>` samples an open-weight model through [Tinker](https://thinkingmachines.ai/tinker/) (`src/rollout_platform/tinker_agent.py`; needs `uv sync --extra train` and `uv run tinker auth login`). Each turn's exact prompt tokens, sampled tokens, and log-probabilities are written to `tokens.jsonl` next to the trajectory, which is what a trainer needs.
+
+First measurement of the untrained base model, Inkling 2 Mini on Tinker's free tier, seed 1. Mean reward, with the number of runs in brackets. These samples are small, so differences under about 0.1 are within noise.
+
+| Task | Random, exact | Bayesian optimization (16) | Inkling 2 Mini, untrained (8) |
+|---|---|---|---|
+| `direct_arylation-named-s1` | 0.621 | 0.70 | 0.67 |
+| `direct_arylation-hidden-s1` | 0.621 | 0.68 | 0.75 |
+| `direct_arylation-scrambled-s1` | 0.621 | 0.49 | 0.55 |
+| `buchwald_b-named-s1` | 0.709 | 0.78 | 0.79 |
+| `buchwald_b-hidden-s1` | 0.709 | 0.72 | 0.49 |
+| `buchwald_b-scrambled-s1` | 0.709 | 0.79 | 0.63 |
+
+A campaign with hidden names uses about 62,000 prompt tokens and 4,400 generated tokens. With visible names it uses about 145,000 and 8,500, because the model reasons at length about the chemistry.
+
+```bash
+uv run rl-rollout-platform validate --environment lab --backend local
+uv run rl-rollout-platform show direct_arylation-hidden-s1
+uv run rl-rollout-platform run --environment lab --model policy:bayesopt --tasks direct_arylation:hidden --attempts 16 --backend local --max-turns 30
+```
+
+## Training
+
+`src/rollout_platform/trainer.py` trains an open-weight model on an environment with policy gradients, through Tinker.
+
+1. **Sample.** Each iteration submits one job: a batch of training tasks, each attempted by a group of rollouts sampled from the current weights. These rollouts run through the platform like any others, so leases, retries, and the rule that an infrastructure failure never becomes a reward all apply.
+2. **Score.** A rollout's advantage is its reward minus the mean reward of its group. A group where every rollout got the same reward has no signal and is left out.
+3. **Step.** The trainer accumulates gradients over every rollout with the importance-sampling policy-gradient loss, takes one optimizer step on Low-Rank Adaptation (LoRA) weights, and saves a checkpoint. The next iteration samples from that checkpoint.
+4. **Check.** Before training and after every few iterations, the trainer runs the environment's held-out tasks with the current checkpoint.
+
+**Token alignment.** A rollout trains as one sequence while each turn's prompt extends the previous prompt and output token for token. Rebuilding a conversation can split the same text into different tokens. In a first sample of 48 rollouts this happened in 8. Such a turn starts a new sequence, so every sampled token is trained once, against the prompt it was sampled from (`src/rollout_platform/training_data.py`).
+
+**Resuming.** Runs, iterations, and evaluations are rows in `training_runs`, `training_iterations`, and `training_evaluations`. An iteration's job is created in the same transaction as its row. One trainer holds a run at a time, by the same kind of lease that rollouts use, and an iteration is recorded only by the trainer that still holds the lease. A trainer that stops for any reason continues from the last finished iteration.
+
+**In the cloud.** With `--backend modal`, `train` starts the trainer as a Modal function and returns. That trainer dispatches each iteration's rollouts to cloud supervisors and reads their token records from the shared volume. The sweeper restarts a trainer whose run is unfinished and whose lease expired.
+
+**Training and held-out tasks.** The environment chooses both (`training_task_specs` and `held_out_task_specs`). In the lab, three quarters of training tasks are generated problems with hidden names and the rest are random slices of the real training datasets. Held-out tasks are the test datasets at every level. A test checks that the two never share a dataset.
+
+```bash
+uv run rl-rollout-platform train --name "first run" --iterations 40 --tasks-per-iteration 32 --group-size 8 [--backend modal]
+uv run rl-rollout-platform train --resume <run_id>
+uv run rl-rollout-platform training-run <run_id>
+uv run rl-rollout-platform compare <job_id> <job_id>
+```
+
+`compare` prints mean reward per shared task for several jobs, the environment's reference rewards, and a bootstrap 95% interval on each job's difference from the first.
+
 ## Rollouts, executions, and leases
 
 A **job** is a set of tasks, a model, and a number of **attempts** per task (the group size for group-based RL). Each attempt is a **rollout**, which ends graded exactly once. Each try at running a rollout is an **execution**.
@@ -130,6 +234,8 @@ stateDiagram-v2
 | A bug in the platform | Stage `internal`, with the traceback in the logs. Retried, never scored. |
 | The agent hits its turn or time limit | The agent's failure. Graded normally. |
 | The supervisor process is killed | The lease expires and another supervisor takes the rollout. The sandbox removes itself when its lifetime ends. |
+| A cloud supervisor starts before the dispatcher has committed its record of the dispatch | The supervisor waits for the row lock and then claims its rollout. |
+| The trainer is killed | Its lease on the training run expires. Locally, `train --resume` continues the run. In the cloud, the sweeper starts a new trainer. |
 | The web service crashes right after creating a job | The sweeper dispatches rollouts that never got a supervisor. |
 
 ## The verifier

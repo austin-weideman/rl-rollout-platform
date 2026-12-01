@@ -4,10 +4,10 @@ import uuid
 import psycopg
 import pytest
 
-from helpdesk_tasks.task import TaskSpec
 from rollout_platform import store
 from rollout_platform.agents import AgentResult
 from rollout_platform.backends import Backend
+from rollout_platform.environments import TaskSpec
 from rollout_platform.limits import MAX_EXECUTIONS_PER_ROLLOUT
 from rollout_platform.outcome import AgentStop, FailureStage, Graded, InfraFailure
 
@@ -29,7 +29,7 @@ def database(monkeypatch):
 
 
 def one_rollout() -> str:
-    task = store.NewTask(TaskSpec("refund_queue", "easy", 1), "instruction")
+    task = store.NewTask(TaskSpec("helpdesk", "refund_queue", "easy", 1), "instruction")
     _, (rollout_id,) = store.create_job("test", Backend.LOCAL, "model", 1, 10, [task])
     return rollout_id
 
@@ -108,3 +108,24 @@ def test_released_executions_do_not_use_up_the_limit_and_grading_finishes_the_ro
     assert (final["status"], final["reward"], final["tool_calls"], final["lease_owner"]) == ("graded", 1.0, 7, None)
     assert execution_outcomes(rollout_id) == ["released"] * MAX_EXECUTIONS_PER_ROLLOUT + ["graded"]
     assert store.job_is_finished(claim.job_id)
+
+
+def test_a_claim_for_one_rollout_waits_for_a_lock_instead_of_skipping_it():
+    import threading
+
+    rollout_id = one_rollout()
+    locked, release = threading.Event(), threading.Event()
+
+    def hold_row_lock():
+        with store.connect() as c, c.transaction():
+            c.execute("UPDATE rollouts SET dispatched_at = now() WHERE id = %s", (rollout_id,))
+            locked.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold_row_lock)
+    holder.start()
+    locked.wait(10)
+    assert store.claim("any") is None
+    threading.Timer(0.5, release.set).start()
+    assert store.claim("named", rollout_id=rollout_id).execution == 1
+    holder.join()

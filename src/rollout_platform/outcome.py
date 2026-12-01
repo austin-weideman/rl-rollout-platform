@@ -9,6 +9,7 @@ class AgentStop(Enum):
     FINISHED = "finished"
     MAX_TURNS = "max_turns"
     TIME_LIMIT = "time_limit"
+    CONTEXT_LIMIT = "context_limit"
 
 
 class FailureStage(Enum):

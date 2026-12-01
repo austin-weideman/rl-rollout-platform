@@ -5,15 +5,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from helpdesk_tasks.task import TaskInstance
-
 from .agents import Agent, AgentResult, ModelUnavailable, Trajectory
+from .environments import Environment, Task
 from .graders import GraderBackend, GraderFault
 from .outcome import FailureStage, Graded, InfraFailure, Outcome
 from .sandboxes import SandboxBackend, SandboxFault
 
 TRAJECTORY_FILE = "trajectory.jsonl"
-FINAL_DATABASE_FILE = "final.db"
+FINAL_STATE_FILE = "final_state"
 GRADE_FILE = "grade.json"
 
 
@@ -24,18 +23,18 @@ class ExecutionResult:
     grade: dict | None
 
 
-async def run_rollout_once(task: TaskInstance, agent: Agent, sandbox: SandboxBackend, grader: GraderBackend,
+async def run_rollout_once(environment: Environment, task: Task, agent: Agent, sandbox: SandboxBackend, grader: GraderBackend,
                            execution_dir: Path, on_write: Callable[[], None] = lambda: None) -> ExecutionResult:
     execution_dir.mkdir(parents=True, exist_ok=True)
     trajectory = Trajectory(execution_dir / TRAJECTORY_FILE, on_write)
-    final_database = execution_dir / FINAL_DATABASE_FILE
+    final_state = execution_dir / FINAL_STATE_FILE
     try:
-        session = await sandbox.start(task.starting_database)
+        session = await sandbox.start(environment, task.starting_state)
     except SandboxFault as e:
         return ExecutionResult(InfraFailure(FailureStage.SANDBOX, str(e)), None, None)
     try:
-        agent_result = await agent.run(task.instruction, session, trajectory)
-        final_database.write_bytes(await session.export())
+        agent_result = await agent.run(task, session, trajectory)
+        final_state.write_bytes(await session.export())
     except SandboxFault as e:
         return ExecutionResult(InfraFailure(FailureStage.SANDBOX, str(e)), None, None)
     except ModelUnavailable as e:
@@ -45,7 +44,7 @@ async def run_rollout_once(task: TaskInstance, agent: Agent, sandbox: SandboxBac
     trajectory.log("agent_stop", stop=agent_result.stop.value, turns=agent_result.turns,
                    tool_calls=agent_result.tool_calls, final_message=agent_result.final_message)
     try:
-        grade = await grader.grade(task.answer_key, final_database)
+        grade = await grader.grade(environment, task.answer_key, final_state)
     except GraderFault as e:
         return ExecutionResult(InfraFailure(FailureStage.GRADING, str(e)), agent_result, None)
     (execution_dir / GRADE_FILE).write_text(json.dumps(grade, indent=2))

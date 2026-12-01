@@ -1,4 +1,4 @@
-"""Agents that drive a rollout from outside the sandbox. They reach the helpdesk only through Session.call."""
+"""Agents that drive a rollout from outside the sandbox. They reach the world only through Session.call."""
 
 import asyncio
 import json
@@ -11,18 +11,14 @@ from pathlib import Path
 
 import openai
 
-from helpdesk_tasks.task import ScriptedActionFailed, ToolCaller
-
-from .limits import MAX_TOOL_RESULT_CHARS
+from .environments import ScriptedActionFailed, Task, ToolCaller
+from .limits import MAX_TOOL_RESULT_CHARS, MODEL_REQUEST_TIMEOUT_S
 from .outcome import AgentStop
 from .sandboxes import Session
 
 GATEWAY_URL = "https://ai-gateway.vercel.sh/v1"
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash"
-
-SYSTEM_PROMPT = """You are an operations assistant on the customer support team at Acme Cloud, a software company.
-You work inside the helpdesk only through the tools provided. Company policies and procedures are in the knowledge base.
-Complete the request fully and carefully. When you are done, reply with a short summary of what you did."""
+SCRIPTED_POLICY_PREFIX = "policy:"
 
 
 @dataclass(frozen=True)
@@ -78,10 +74,10 @@ class Trajectory:
 
 class Agent(ABC):
     @abstractmethod
-    async def run(self, instruction: str, session: Session, trajectory: Trajectory) -> AgentResult: ...
+    async def run(self, task: Task, session: Session, trajectory: Trajectory) -> AgentResult: ...
 
 
-def _truncate(text: str) -> str:
+def truncate(text: str) -> str:
     if len(text) <= MAX_TOOL_RESULT_CHARS:
         return text
     return text[:MAX_TOOL_RESULT_CHARS] + f"... [truncated {len(text) - MAX_TOOL_RESULT_CHARS} characters]"
@@ -94,8 +90,8 @@ class LLMAgent(Agent):
         self.max_seconds = max_seconds
         self.max_retries = max_retries
         self.price = PRICES.get(model)
-        self.client = openai.AsyncOpenAI(api_key=os.environ["AI_GATEWAY_API_KEY"], base_url=GATEWAY_URL,
-                                         max_retries=0, timeout=180)
+        self.client = openai.AsyncOpenAI(api_key=os.environ["AI_GATEWAY_API_KEY"], base_url=os.environ.get("MODEL_BASE_URL", GATEWAY_URL),
+                                         max_retries=0, timeout=MODEL_REQUEST_TIMEOUT_S)
 
     async def _complete(self, messages: list[dict], tools: list[dict]):
         for attempt in range(self.max_retries):
@@ -121,10 +117,10 @@ class LLMAgent(Agent):
             usage.cost_usd += ((raw.prompt_tokens - cached) * self.price.input + cached * self.price.cached_input
                                + raw.completion_tokens * self.price.output) / 1e6
 
-    async def run(self, instruction: str, session: Session, trajectory: Trajectory) -> AgentResult:
+    async def run(self, task: Task, session: Session, trajectory: Trajectory) -> AgentResult:
         tools = [{"type": "function", "function": s} for s in await session.schemas()]
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": instruction}]
-        trajectory.log("start", model=self.model, system=SYSTEM_PROMPT, instruction=instruction)
+        messages = [{"role": "system", "content": task.system_prompt}, {"role": "user", "content": task.instruction}]
+        trajectory.log("start", model=self.model, system=task.system_prompt, instruction=task.instruction)
         usage, tool_call_count, started = Usage(), 0, time.monotonic()
         for turn in range(1, self.max_turns + 1):
             if time.monotonic() - started > self.max_seconds:
@@ -152,7 +148,7 @@ class LLMAgent(Agent):
                     response_body = await session.call(tool_call.function.name, args)
                 except json.JSONDecodeError as e:
                     response_body = {"ok": False, "error": {"kind": "invalid_json", "message": str(e)}}
-                content = _truncate(json.dumps(response_body["result"] if response_body["ok"] else
+                content = truncate(json.dumps(response_body["result"] if response_body["ok"] else
                                                {"error": response_body["error"]}))
                 trajectory.log("tool_result", turn=turn, call_id=tool_call.id, name=tool_call.function.name, ok=response_body["ok"],
                                content=content)
@@ -163,12 +159,12 @@ class LLMAgent(Agent):
 class ScriptedAgent(Agent):
     """Replays a fixed solution through the same session interface an LLM agent uses."""
 
-    def __init__(self, name: str, script):
+    def __init__(self, name: str, script: Callable[[ToolCaller], None]):
         self.name = name
         self.script = script
 
-    async def run(self, instruction: str, session: Session, trajectory: Trajectory) -> AgentResult:
-        trajectory.log("start", agent=self.name, instruction=instruction)
+    async def run(self, task: Task, session: Session, trajectory: Trajectory) -> AgentResult:
+        trajectory.log("start", agent=self.name, instruction=task.instruction)
         tool_call_count = 0
         loop = asyncio.get_running_loop()
 

@@ -8,17 +8,17 @@ import asyncio
 import time
 import traceback
 
-from helpdesk_tasks.task import TaskInstance, build_task
-
-from . import store
-from .agents import LLMAgent
+from . import registry, store
+from .agents import SCRIPTED_POLICY_PREFIX, Agent, LLMAgent, ScriptedAgent
 from .artifacts import ArtifactStore
 from .backends import grader_for, sandbox_for
+from .environments import Environment, Task
 from .limits import HEARTBEAT_INTERVAL_S, LEASE_TTL_S, agent_time_limit_s, execution_timeout_s
 from .logs import log
 from .outcome import FailureStage, Graded, InfraFailure
 from .rollout import ExecutionResult, run_rollout_once
 from .store import Claim
+from .tinker_agent import TINKER_PREFIX, TinkerAgent
 
 
 async def supervise(claim: Claim, owner: str, artifacts: ArtifactStore) -> None:
@@ -51,11 +51,22 @@ async def supervise(claim: Claim, owner: str, artifacts: ArtifactStore) -> None:
 
 
 async def _run(claim: Claim, artifacts: ArtifactStore) -> ExecutionResult:
-    task: TaskInstance = await asyncio.to_thread(build_task, claim.task_spec)
-    agent = LLMAgent(claim.model, claim.max_turns, agent_time_limit_s(claim.max_turns))
+    environment = registry.environment(claim.task_spec.environment)
+    task = await asyncio.to_thread(environment.build_task, claim.task_spec)
+    agent = agent_for(claim.model, claim.max_turns, environment, task)
     execution_dir = artifacts.execution_dir(claim.job_id, claim.rollout_id, claim.execution)
-    return await run_rollout_once(task, agent, sandbox_for(claim.backend, claim.max_turns), grader_for(claim.backend),
+    return await run_rollout_once(environment, task, agent, sandbox_for(claim.backend, claim.max_turns), grader_for(claim.backend),
                                   execution_dir, artifacts.mark_changed)
+
+
+def agent_for(model: str, max_turns: int, environment: Environment, task: Task) -> Agent:
+    """`policy:<name>` selects one of the environment's scripted policies, and `tinker:<sampler>` samples through Tinker."""
+    if model.startswith(SCRIPTED_POLICY_PREFIX):
+        policy = environment.scripted_policies[model.removeprefix(SCRIPTED_POLICY_PREFIX)]
+        return ScriptedAgent(model, lambda call: policy(task, call))
+    if model.startswith(TINKER_PREFIX):
+        return TinkerAgent(model, max_turns, agent_time_limit_s(max_turns))
+    return LLMAgent(model, max_turns, agent_time_limit_s(max_turns))
 
 
 async def _execute(claim: Claim, owner: str, artifacts: ArtifactStore) -> ExecutionResult | None:

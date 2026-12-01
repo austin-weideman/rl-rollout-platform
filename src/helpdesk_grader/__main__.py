@@ -43,14 +43,14 @@ def check_exported_database(path: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--answer-key", required=True)
-    parser.add_argument("--final-database", required=True)
+    parser.add_argument("--final-state", required=True, help="The exported helpdesk SQLite database file")
     parser.add_argument("--naive", action="store_true", help="Skip the unexpected-changes check")
     args = parser.parse_args()
     try:
-        check_exported_database(args.final_database)
+        check_exported_database(args.final_state)
         with open(args.answer_key) as f:
             answer_key = json.load(f)
-        result = grade(answer_key, project_file(args.final_database), check_unexpected_changes=not args.naive)
+        result = grade(answer_key, project_file(args.final_state), check_unexpected_changes=not args.naive)
     except UngradableInput as e:
         print(json.dumps({"error": str(e)}))
         sys.exit(2)

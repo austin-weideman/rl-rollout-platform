@@ -15,9 +15,7 @@ from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from helpdesk_tasks.families import FAMILIES
-
-from .. import reports, store
+from .. import registry, reports, store
 from ..agents import DEFAULT_MODEL, PRICES
 from ..artifacts import REPO_ROOT, LocalArtifactStore
 from ..backends import Backend
@@ -83,7 +81,9 @@ def _found(value):
 @app.get("/api/catalog")
 def catalog():
     return {
-        "families": [{"name": f.name, "levels": list(f.levels)} for f in FAMILIES.values()],
+        "families": [{"name": family, "levels": list(levels)} for family, levels in registry.environment(registry.DEFAULT_ENVIRONMENT).families.items()],
+        "environments": {e.name: [{"name": family, "levels": list(levels)} for family, levels in e.families.items()]
+                         for e in registry.environments().values()},
         "backends": [b.value for b in BACKENDS],
         "models": list(PRICES),
         "defaults": {"model": DEFAULT_MODEL, "max_turns": DEFAULT_MAX_TURNS, "attempts_per_task": 4, "seeds": "1"},
@@ -93,6 +93,7 @@ def catalog():
 
 class JobForm(BaseModel):
     name: str = ""
+    environment: str = registry.DEFAULT_ENVIRONMENT
     backend: str
     model: str
     tasks: list[str]
@@ -106,7 +107,7 @@ async def create_job(form: JobForm):
     if form.backend not in {b.value for b in BACKENDS}:
         raise HTTPException(422, f"backend must be one of {[b.value for b in BACKENDS]}")
     try:
-        request = JobRequest(form.name, Backend(form.backend), form.model, tuple(form.tasks), parse_seeds(form.seeds),
+        request = JobRequest(form.name, form.environment, Backend(form.backend), form.model, tuple(form.tasks), parse_seeds(form.seeds),
                              form.attempts_per_task, form.max_turns)
         job_id, rollout_ids = await run_in_threadpool(submit_job, request)
     except InvalidJobRequest as e:

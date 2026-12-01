@@ -34,9 +34,9 @@ def handle(helpdesk: Helpdesk, request: dict, results_by_sequence_number: dict[i
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--database", required=True)
+    parser.add_argument("--state", required=True, help="The helpdesk SQLite database file")
     args = parser.parse_args()
-    helpdesk = Helpdesk(sqlite3.connect(args.database))
+    helpdesk = Helpdesk(sqlite3.connect(args.state))
     results_by_sequence_number: dict[int, dict] = {}
     for line in sys.stdin:
         if not line.strip():
