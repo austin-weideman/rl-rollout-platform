@@ -15,6 +15,8 @@ NAME = "lab"
 GENERATED_SHARE_OF_TRAINING = 0.75
 MAX_TRAINING_SEED = 2_000_000_000
 HELD_OUT_SEEDS = (1,)
+NO_SIGNAL_FOR_TRAINING = {("suzuki_doyle", Level.HIDDEN.value)}
+"""Tasks where an untrained Inkling 2 Mini's rollouts all score nearly the same, so a group teaches nothing."""
 TOLERANCE = 1e-9
 LEVELS_BY_ROLE = {Role.TEST: (Level.NAMED, Level.HIDDEN, Level.SCRAMBLED), Role.TRAIN: (Level.NAMED, Level.HIDDEN)}
 
@@ -106,7 +108,8 @@ class LabEnvironment(Environment):
     def training_task_specs(self, rng: random.Random, count: int) -> list[TaskSpec]:
         """Mostly generated problems with hidden names, the rest random slices of the real training datasets."""
         real = [(key, level) for key, levels in self.families.items()
-                if key != synthetic.FAMILY and load_dataset(key).role is Role.TRAIN for level in levels]
+                if key != synthetic.FAMILY and load_dataset(key).role is Role.TRAIN for level in levels
+                if (key, level) not in NO_SIGNAL_FOR_TRAINING]
         specs: dict[TaskSpec, None] = {}
         while len(specs) < count:
             if rng.random() < GENERATED_SHARE_OF_TRAINING:

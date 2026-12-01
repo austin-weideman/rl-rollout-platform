@@ -7,7 +7,9 @@ trained exactly once against the prompt it was actually sampled from.
 """
 
 from dataclasses import dataclass
-from statistics import fmean
+from statistics import fmean, pstdev
+
+MIN_GROUP_SPREAD = 0.05
 
 
 @dataclass(frozen=True)
@@ -53,8 +55,12 @@ def example(sequence: Sequence, advantage: float) -> TrainingExample:
 
 
 def group_advantages(rewards: list[float]) -> list[float] | None:
-    """Each reward minus the group's mean. None when the group has no signal: fewer than two rollouts, or all rewards equal."""
+    """Each reward minus the group's mean, in units of the group's spread, so easy and hard tasks pull equally.
+
+    The spread has a floor, so a group whose rewards barely differ is not blown up into a strong signal. None when the
+    group has no signal at all: fewer than two rollouts, or all rewards equal.
+    """
     if len(rewards) < 2 or max(rewards) == min(rewards):
         return None
-    mean = fmean(rewards)
-    return [reward - mean for reward in rewards]
+    mean, spread = fmean(rewards), max(pstdev(rewards), MIN_GROUP_SPREAD)
+    return [(reward - mean) / spread for reward in rewards]

@@ -88,12 +88,6 @@ SPECS = [
          "Computational screen of organic photovoltaic molecules built from a donor-bridge block and an acceptor block.",
          Objective("PredictedSO", "predicted spectral overlap", "", "maximize"),
          {"DB_block": "donor-bridge block", "A_block": "acceptor block"}),
-    Spec("perovskites", "train", "simulation", OLYMPUS_REPO, OLYMPUS_COMMIT, "src/olympus/datasets/dataset_perovskites",
-         "Olympus hybrid organic-inorganic perovskites dataset (HSE06 band gaps)", None,
-         "Computed band gaps of hybrid organic-inorganic perovskites. Each candidate combines an organic cation, a metal cation, "
-         "and a halide anion.",
-         Objective("hse_gap", "band gap", "eV", "minimize"),
-         {"organic": "organic cation", "cation": "metal cation", "anion": "halide anion"}),
 ]
 
 

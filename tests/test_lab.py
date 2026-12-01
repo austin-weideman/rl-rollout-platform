@@ -71,3 +71,11 @@ def test_training_tasks_never_use_held_out_data():
     training = {s.family for s in lab.training_task_specs(random.Random(0), 300)}
     assert held_out and not held_out & training
     assert all(load_dataset(family).role is Role.TEST for family in held_out)
+
+
+def test_group_advantages_are_in_units_of_spread_with_a_floor():
+    from rollout_platform.training_data import MIN_GROUP_SPREAD, group_advantages
+
+    assert group_advantages([0.5, 0.5, 0.5]) is None
+    assert group_advantages([0.2, 0.8]) == pytest.approx([-1.0, 1.0])
+    assert group_advantages([0.50, 0.51]) == pytest.approx([-0.005 / MIN_GROUP_SPREAD, 0.005 / MIN_GROUP_SPREAD])

@@ -133,7 +133,7 @@ An agent runs a campaign of experiments to find the best recipe in a small budge
 | `reductive_amination` | train | lab | 768 |
 | `suzuki_doyle` | train | lab | 3,696 |
 | `chan_lam` | train | lab, with repeat measurements | 1,920 |
-| `dye_lasers`, `mmli_opv`, `perovskites` | train | simulation | 3,458 / 2,200 / 192 |
+| `dye_lasers`, `mmli_opv` | train | simulation | 3,458 / 2,200 |
 | `synthetic` | train | generated from the seed | 60 to 3,000 |
 
 Test datasets are never used for training. Training tasks use a random slice of the table, chosen by the seed.
@@ -152,7 +152,7 @@ Test datasets are never used for training. Training tasks use a random slice of 
 |---|---|---|---|
 | `direct_arylation-hidden-s1` | 0.63 | 0.621 | 0.75 |
 | `buchwald_b-hidden-s1` | 0.72 | 0.709 | 0.72 |
-| `synthetic-hidden-s1` | 0.81 | 0.802 | 0.85 |
+| `synthetic-hidden-s1` | 0.66 | 0.655 | 0.73 |
 
 On `buchwald_b`, this Bayesian optimization baseline does no better than random in 20 experiments.
 
@@ -182,7 +182,7 @@ uv run rl-rollout-platform run --environment lab --model policy:bayesopt --tasks
 `src/rollout_platform/trainer.py` trains an open-weight model on an environment with policy gradients, through Tinker.
 
 1. **Sample.** Each iteration submits one job: a batch of training tasks, each attempted by a group of rollouts sampled from the current weights. These rollouts run through the platform like any others, so leases, retries, and the rule that an infrastructure failure never becomes a reward all apply.
-2. **Score.** A rollout's advantage is its reward minus the mean reward of its group. A group where every rollout got the same reward has no signal and is left out.
+2. **Score.** A rollout's advantage is its reward minus the mean reward of its group, divided by the group's spread, so easy and hard tasks pull equally. The spread has a floor of 0.05, so a group whose rewards barely differ is not blown up into a strong signal. A group where every rollout got the same reward has no signal and is left out.
 3. **Step.** The trainer accumulates gradients over every rollout with the importance-sampling policy-gradient loss, takes one optimizer step on Low-Rank Adaptation (LoRA) weights, and saves a checkpoint. The next iteration samples from that checkpoint.
 4. **Check.** Before training and after every few iterations, the trainer runs the environment's held-out tasks with the current checkpoint.
 
@@ -192,7 +192,7 @@ uv run rl-rollout-platform run --environment lab --model policy:bayesopt --tasks
 
 **In the cloud.** With `--backend modal`, `train` starts the trainer as a Modal function and returns. That trainer dispatches each iteration's rollouts to cloud supervisors and reads their token records from the shared volume. The sweeper restarts a trainer whose run is unfinished and whose lease expired.
 
-**Training and held-out tasks.** The environment chooses both (`training_task_specs` and `held_out_task_specs`). In the lab, three quarters of training tasks are generated problems with hidden names and the rest are random slices of the real training datasets. Held-out tasks are the test datasets at every level. A test checks that the two never share a dataset.
+**Training and held-out tasks.** The environment chooses both (`training_task_specs` and `held_out_task_specs`). In the lab, three quarters of training tasks are generated problems with hidden names and the rest are random slices of the real training datasets. Generated problems are tuned to be harder than the real datasets: random picking averages a reward of about 0.56 on them. A task where an untrained model's rollouts all score nearly the same is excluded from training (`NO_SIGNAL_FOR_TRAINING`). Held-out tasks are the test datasets at every level. A test checks that the two never share a dataset.
 
 ```bash
 uv run rl-rollout-platform train --name "first run" --iterations 40 --tasks-per-iteration 32 --group-size 8 [--backend modal]
