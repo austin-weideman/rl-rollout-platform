@@ -68,6 +68,16 @@ def create_run(name: str, environment: str, sampler: str, config: TrainingConfig
     return run_id
 
 
+def extend_run(run_id: str, iterations: int) -> None:
+    """Raises a run's number of iterations, so training continues from its last checkpoint. A finished run becomes unfinished."""
+    current = _run(run_id)["config"]["iterations"]
+    if iterations <= current:
+        raise ValueError(f"training run {run_id} already has {current} iterations; extend it to more than that")
+    with store.connect() as c:
+        c.execute("""UPDATE training_runs SET config = jsonb_set(config, '{iterations}', to_jsonb(%s::int)), status = 'running', finished_at = NULL
+                     WHERE id = %s""", (iterations, run_id))
+
+
 def _run(run_id: str) -> dict:
     found = store.rows("SELECT * FROM training_runs WHERE id = %s", run_id)
     if not found:

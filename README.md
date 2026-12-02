@@ -198,7 +198,7 @@ uv run rl-rollout-platform run --environment lab --model policy:bayesopt --tasks
 
 ```bash
 uv run rl-rollout-platform train --name "first run" --iterations 40 --tasks-per-iteration 32 --group-size 8 [--backend modal]
-uv run rl-rollout-platform train --resume <run_id>
+uv run rl-rollout-platform train --resume <run_id> [--extend-to 240]
 uv run rl-rollout-platform training-run <run_id>
 uv run rl-rollout-platform compare <job_id> <job_id>
 ```

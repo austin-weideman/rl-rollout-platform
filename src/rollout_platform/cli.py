@@ -202,6 +202,11 @@ def command_train(args) -> None:
     store.migrate()
     if args.resume:
         run_id = args.resume
+        if args.extend_to:
+            try:
+                trainer.extend_run(run_id, args.extend_to)
+            except ValueError as e:
+                sys.exit(str(e))
     else:
         reference_rate, reference_model = REINFORCEMENT_LEARNING_RATE_REFERENCE
         rate = args.learning_rate or hyperparam_utils.transfer_lr(reference_rate, reference_model, args.sampler)
@@ -370,7 +375,8 @@ def main() -> None:
     p.set_defaults(handler=command_compare)
 
     p = subcommands.add_parser("train", help="Train an open-weight model through Tinker, or resume a training run")
-    p.add_argument("--resume", metavar="RUN_ID", help="Continue this run from its last finished iteration; other options are ignored")
+    p.add_argument("--resume", metavar="RUN_ID", help="Continue this run from its last finished iteration; only --extend-to and --slots also apply")
+    p.add_argument("--extend-to", type=int, metavar="ITERATIONS", help="With --resume: raise the run's number of iterations to this")
     p.add_argument("--name", default="training run")
     p.add_argument("--environment", choices=sorted(registry.environments()), default="lab")
     p.add_argument("--sampler", default=DEFAULT_SAMPLER, help="Tinker base model to train and sample from")
