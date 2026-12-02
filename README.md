@@ -190,6 +190,8 @@ uv run rl-rollout-platform run --environment lab --model policy:bayesopt --tasks
 
 **Resuming.** Runs, iterations, and evaluations are rows in `training_runs`, `training_iterations`, and `training_evaluations`. An iteration's job is created in the same transaction as its row. One trainer holds a run at a time, by the same kind of lease that rollouts use, and an iteration is recorded only by the trainer that still holds the lease. A trainer that stops for any reason continues from the last finished iteration.
 
+**Checkpoints.** Each iteration saves the weights for sampling and the full training state. After an iteration is recorded, the trainer deletes what it no longer needs and records the deletion: it keeps the newest iteration's state and weights, and the weights of every evaluated iteration.
+
 **In the cloud.** With `--backend modal`, `train` starts the trainer as a Modal function and returns. That trainer dispatches each iteration's rollouts to cloud supervisors and reads their token records from the shared volume. The sweeper restarts a trainer whose run is unfinished and whose lease expired.
 
 **Training and held-out tasks.** The environment chooses both (`training_task_specs` and `held_out_task_specs`). In the lab, three quarters of training tasks are generated problems with hidden names and the rest are random slices of the real training datasets. Generated problems are tuned to be harder than the real datasets: random picking averages a reward of about 0.56 on them. A task where an untrained model's rollouts all score nearly the same is excluded from training (`NO_SIGNAL_FOR_TRAINING`). Held-out tasks are the test datasets at every level. A test checks that the two never share a dataset.

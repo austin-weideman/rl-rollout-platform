@@ -295,8 +295,37 @@ async def _train(run_id: str, owner: str, slots: int) -> None:
         log("training_iteration", run_id=run_id, iteration=number, job_id=job_id, checkpoint=checkpoint, **metrics)
         if number % config.evaluate_every == 0 or number == config.iterations:
             await _evaluate(run, config, number, checkpoint, slots)
+        await _delete_superseded_checkpoints(run_id)
     with store.connect() as c:
         c.execute("UPDATE training_runs SET status = 'finished', finished_at = now() WHERE id = %s AND status = 'running'", (run_id,))
+
+
+async def _delete_superseded_checkpoints(run_id: str) -> None:
+    """Frees checkpoint storage. Keeps the newest iteration's saved state and weights, and the weights of every evaluated iteration.
+
+    A deletion that fails is logged and tried again after the next iteration.
+    """
+    import tinker
+
+    rest = tinker.RestClient()
+    superseded = store.rows(
+        """SELECT i.number, i.state, i.checkpoint, i.state_deleted_at, i.checkpoint_deleted_at,
+                  EXISTS (SELECT 1 FROM training_evaluations e WHERE e.run_id = i.run_id AND e.after_iteration = i.number) AS evaluated
+           FROM training_iterations i
+           WHERE i.run_id = %s AND i.finished_at IS NOT NULL
+             AND i.number < (SELECT max(number) FROM training_iterations WHERE run_id = %s AND finished_at IS NOT NULL)
+             AND (i.state_deleted_at IS NULL OR i.checkpoint_deleted_at IS NULL) ORDER BY i.number""", run_id, run_id)
+    for row in superseded:
+        for column, path, keep in (("state_deleted_at", row["state"], False), ("checkpoint_deleted_at", row["checkpoint"], row["evaluated"])):
+            if keep or row[column] is not None:
+                continue
+            try:
+                await rest.delete_checkpoint_from_tinker_path(path)
+            except Exception as e:
+                log("checkpoint_delete_failed", run_id=run_id, iteration=row["number"], path=path, error=f"{type(e).__name__}: {e}")
+                continue
+            with store.connect() as c:
+                c.execute(f"UPDATE training_iterations SET {column} = now() WHERE run_id = %s AND number = %s", (run_id, row["number"]))
 
 
 def runs_needing_trainer(backend: Backend) -> list[str]:

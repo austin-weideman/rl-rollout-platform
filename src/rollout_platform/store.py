@@ -164,6 +164,9 @@ MIGRATIONS = [
     ALTER TABLE training_runs ADD COLUMN lease_owner TEXT, ADD COLUMN lease_expires_at TIMESTAMPTZ,
         ADD CONSTRAINT lease_fields_together CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL));
     """,
+    """
+    ALTER TABLE training_iterations ADD COLUMN state_deleted_at TIMESTAMPTZ, ADD COLUMN checkpoint_deleted_at TIMESTAMPTZ;
+    """,
 ]
 
 _pool: ConnectionPool | None = None
